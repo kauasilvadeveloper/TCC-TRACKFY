@@ -166,9 +166,25 @@ export const GithubAnalyticsTab: React.FC<GithubAnalyticsTabProps> = ({
     fetchBranches();
   }, [projectId]);
 
+  // Substitua os estados e o useEffect de métricas no GithubAnalyticsTab.tsx por este bloco:
+
+  const [metricsCache, setMetricsCache] = useState<
+    Record<string, GithubMetricsResponse>
+  >({});
+
   // 2. Carrega as métricas sempre que projectId, branch ou período mudarem
   useEffect(() => {
     if (!projectId) return;
+
+    const cacheKey = `${projectId}-${selectedBranch || "default"}-${selectedDays || "all"}`;
+
+    // Se já buscou esse filtro antes, usa o cache instantaneamente sem bater no GitHub
+    if (metricsCache[cacheKey]) {
+      setMetrics(metricsCache[cacheKey]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
 
     const fetchMetrics = async () => {
       if (metrics) {
@@ -191,6 +207,7 @@ export const GithubAnalyticsTab: React.FC<GithubAnalyticsTabProps> = ({
         });
 
         setMetrics(response.data);
+        setMetricsCache((prev) => ({ ...prev, [cacheKey]: response.data }));
       } catch (err: any) {
         const msg =
           err?.response?.data?.message ||
@@ -251,7 +268,7 @@ export const GithubAnalyticsTab: React.FC<GithubAnalyticsTabProps> = ({
     );
   }
 
-  if (error) {
+  if (error && !metrics) {
     return (
       <div className={styles.stateBox}>
         <FiAlertCircle size={36} color="var(--accent-orange)" />

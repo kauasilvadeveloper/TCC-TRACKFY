@@ -82,6 +82,7 @@ const SEMANTIC_PREFIX_REGEX =
 
 const GITHUB_TOKEN_REGEX = /^(ghp_|github_pat_|gho_|ghu_|ghs_)/;
 const MAX_PAGES_WITHOUT_DATE_FILTER = 3;
+const MAX_PAGES_WITH_DATE_FILTER = 10; // Evita estouro de Rate Limit em repositórios gigantes
 
 export class GetGithubMetricsService {
   async execute({
@@ -125,14 +126,22 @@ export class GetGithubMetricsService {
       );
     }
 
+    let isPublicRepoMode = false;
+
     try {
-      // 2. Resolve o cliente Octokit (com token do projeto ou global) e identifica owner/repo
-      const { octokit, owner, repo } = await this.resolveGithubClientAndRepo(
+      // 2. Resolve o cliente Octokit (com token do projeto, global ou anônimo) e identifica owner/repo
+      const resolved = await this.resolveGithubClientAndRepo(
         project.tokenGithub,
       );
+      const { octokit, owner, repo } = resolved;
+      isPublicRepoMode = resolved.isPublicMode;
 
       let pullPagesFetched = 0;
       let commitPagesFetched = 0;
+
+      const maxPages = hasDateFilter
+        ? MAX_PAGES_WITH_DATE_FILTER
+        : MAX_PAGES_WITHOUT_DATE_FILTER;
 
       // 3. Execução concorrente via SDK Oficial do Octokit
       const [branches, allPulls, commits] = await Promise.all([
@@ -156,10 +165,13 @@ export class GetGithubMetricsService {
 
             if (hasDateFilter) {
               const lastPr = response.data[response.data.length - 1];
-              if (lastPr && new Date(lastPr.updated_at) < sinceDate) {
+              if (
+                (lastPr && new Date(lastPr.updated_at) < sinceDate) ||
+                pullPagesFetched >= maxPages
+              ) {
                 done();
               }
-            } else if (pullPagesFetched >= MAX_PAGES_WITHOUT_DATE_FILTER) {
+            } else if (pullPagesFetched >= maxPages) {
               done();
             }
 
@@ -178,10 +190,7 @@ export class GetGithubMetricsService {
           (response, done) => {
             commitPagesFetched += 1;
 
-            if (
-              !hasDateFilter &&
-              commitPagesFetched >= MAX_PAGES_WITHOUT_DATE_FILTER
-            ) {
+            if (commitPagesFetched >= maxPages) {
               done();
             }
 
@@ -209,7 +218,11 @@ export class GetGithubMetricsService {
       );
     } catch (error: unknown) {
       if (typeof error === "object" && error !== null && "status" in error) {
-        const githubError = error as { status: number; message?: string };
+        const githubError = error as {
+          status: number;
+          message?: string;
+          response?: { headers?: Record<string, string> };
+        };
 
         if (githubError.status === 401) {
           throw new AppError(
@@ -219,6 +232,24 @@ export class GetGithubMetricsService {
         }
 
         if (githubError.status === 403) {
+          const isRateLimit =
+            githubError.response?.headers?.["x-ratelimit-remaining"] === "0" ||
+            /rate limit/i.test(githubError.message || "");
+
+          if (isRateLimit) {
+            throw new AppError(
+              "Limite de requisições da API do GitHub atingido. Aguarde alguns minutos ou configure um token pessoal no projeto.",
+              429,
+            );
+          }
+
+          if (isPublicRepoMode) {
+            throw new AppError(
+              "Acesso negado pela API pública do GitHub. Se o repositório for privado, informe um Personal Access Token.",
+              403,
+            );
+          }
+
           throw new AppError(
             "O token do GitHub não possui permissão de leitura para este repositório privado.",
             403,
@@ -253,9 +284,12 @@ export class GetGithubMetricsService {
     }
   }
 
-  private async resolveGithubClientAndRepo(
-    storedValue: string,
-  ): Promise<{ octokit: Octokit; owner: string; repo: string }> {
+  private async resolveGithubClientAndRepo(storedValue: string): Promise<{
+    octokit: Octokit;
+    owner: string;
+    repo: string;
+    isPublicMode: boolean;
+  }> {
     const cleanInput = storedValue.trim();
 
     // Formato 1: "token|owner/repo" ou "token|https://github.com/owner/repo"
@@ -275,6 +309,7 @@ export class GetGithubMetricsService {
         octokit: new Octokit({ auth: token }),
         owner: repoInfo.owner,
         repo: repoInfo.repo,
+        isPublicMode: false,
       };
     }
 
@@ -300,16 +335,16 @@ export class GetGithubMetricsService {
         );
       }
 
-      // Prioriza o repositório mais recentemente atualizado acessível pelo token
       const targetRepo = repos[0];
       return {
         octokit,
         owner: targetRepo.owner.login,
         repo: targetRepo.name,
+        isPublicMode: false,
       };
     }
 
-    // Formato 3: URL ou "owner/repo" (usa o token global da aplicação)
+    // Formato 3: URL ou "owner/repo" (usa o token global se existir, senão acesso anônimo público)
     const repoInfo = this.extractOwnerAndRepo(cleanInput);
     if (!repoInfo) {
       throw new AppError(
@@ -318,10 +353,13 @@ export class GetGithubMetricsService {
       );
     }
 
+    const globalToken = process.env.GITHUB_GLOBAL_TOKEN?.trim();
+
     return {
-      octokit: new Octokit({ auth: process.env.GITHUB_GLOBAL_TOKEN }),
+      octokit: globalToken ? new Octokit({ auth: globalToken }) : new Octokit(),
       owner: repoInfo.owner,
       repo: repoInfo.repo,
+      isPublicMode: true,
     };
   }
 
