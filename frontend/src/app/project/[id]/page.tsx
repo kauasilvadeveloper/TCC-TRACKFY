@@ -88,11 +88,11 @@ export default function ProjectDashboardPage() {
   const activeSprint = (() => {
     const now = new Date();
     const future = sprints.filter(
-      (s) => s.prazoSprint && new Date(s.prazoSprint) >= now
+      (s) => s.prazoSprint && new Date(s.prazoSprint) >= now,
     );
     if (!future.length) return null;
     return future.reduce((a, b) =>
-      new Date(a.prazoSprint!) < new Date(b.prazoSprint!) ? a : b
+      new Date(a.prazoSprint!) < new Date(b.prazoSprint!) ? a : b,
     );
   })();
 
@@ -316,9 +316,7 @@ export default function ProjectDashboardPage() {
         projectMaxDate={projectMaxDate}
         tasks={tasks}
         onSprintUpdated={(updated) =>
-          setSprints((p) =>
-            p.map((s) => (s.id === updated.id ? updated : s))
-          )
+          setSprints((p) => p.map((s) => (s.id === updated.id ? updated : s)))
         }
       />
 
@@ -331,9 +329,7 @@ export default function ProjectDashboardPage() {
         projectMembers={projectMembers}
         isProfessor={isProfessor}
         onTaskUpdated={(updated) =>
-          setTasks((p) =>
-            p.map((t) => (t.id === updated.id ? updated : t))
-          )
+          setTasks((p) => p.map((t) => (t.id === updated.id ? updated : t)))
         }
         onTaskDeleted={(deletedId) =>
           setTasks((p) => p.filter((t) => t.id !== deletedId))
