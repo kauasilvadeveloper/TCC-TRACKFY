@@ -4,7 +4,7 @@ import { prisma } from "../../prisma";
 export interface AddProjectMemberDTO {
   projectId: number;
   targetUserId: number;
-  funcaoId: number;
+  funcaoId?: number;
 }
 
 export class AddProjectMemberService {
@@ -14,7 +14,7 @@ export class AddProjectMemberService {
       throw new AppError(
         "O ID do projeto é obrigatório e deve ser um número válido.",
         400,
-      ); // 400 Bad Request
+      );
     }
 
     const parsedTargetUserId = Number(targetUserId);
@@ -26,52 +26,65 @@ export class AddProjectMemberService {
       throw new AppError(
         "O ID do usuário a ser adicionado é obrigatório e deve ser um número válido.",
         400,
-      ); // 400 Bad Request
+      );
     }
 
-    const parsedFuncaoId = Number(funcaoId);
-    if (!funcaoId || Number.isNaN(parsedFuncaoId) || parsedFuncaoId <= 0) {
-      throw new AppError(
-        "O ID da função no projeto é obrigatório e deve ser um número válido.",
-        400,
-      ); // 400 Bad Request
-    }
-
-    // 1. Validação concorrente de existência das entidades (Parallel I/O)
-    const [projectExists, userExists, functionExists] = await Promise.all([
+    // 1. Valida projeto e usuário
+    const [projectExists, userExists] = await Promise.all([
       prisma.projeto.findUnique({
-        where: { id: projectId },
+        where: { id: parsedProjectId },
         select: { id: true },
       }),
       prisma.usuario.findUnique({
-        where: { id: targetUserId },
-        select: { id: true },
-      }),
-      prisma.funcaoProjeto.findUnique({
-        where: { id: funcaoId },
+        where: { id: parsedTargetUserId },
         select: { id: true },
       }),
     ]);
 
     if (!projectExists) {
-      throw new AppError("Projeto não encontrado.", 404); // 404 Not Found
+      throw new AppError("Projeto não encontrado.", 404);
     }
 
     if (!userExists) {
-      throw new AppError("Usuário não encontrado.", 404); // 404 Not Found
+      throw new AppError("Usuário não encontrado.", 404);
     }
 
-    if (!functionExists) {
-      throw new AppError("A função informada não existe no sistema.", 404); // 404 Not Found
+    // 2. Resolve a função no projeto (usa o ID informado ou busca/cria uma padrão)
+    let resolvedFuncaoId: number | null = null;
+    const parsedFuncaoId = Number(funcaoId);
+
+    if (funcaoId && !Number.isNaN(parsedFuncaoId) && parsedFuncaoId > 0) {
+      const functionExists = await prisma.funcaoProjeto.findUnique({
+        where: { id: parsedFuncaoId },
+        select: { id: true },
+      });
+
+      if (functionExists) {
+        resolvedFuncaoId = functionExists.id;
+      }
     }
 
-    // 2. Checagem de existência do membro com a mesma função via chave primária composta
+    if (!resolvedFuncaoId) {
+      const defaultFunction =
+        (await prisma.funcaoProjeto.findFirst({
+          orderBy: { id: "asc" },
+          select: { id: true },
+        })) ??
+        (await prisma.funcaoProjeto.create({
+          data: { tituloFuncaoProjeto: "Membro" },
+          select: { id: true },
+        }));
+
+      resolvedFuncaoId = defaultFunction.id;
+    }
+
+    // 3. Checagem de existência do membro com a mesma função
     const existingRelation = await prisma.projetoUsuario.findUnique({
       where: {
         fkProjeto_fkUsuario_fkFuncaoProjeto: {
-          fkProjeto: projectId,
-          fkUsuario: targetUserId,
-          fkFuncaoProjeto: funcaoId,
+          fkProjeto: parsedProjectId,
+          fkUsuario: parsedTargetUserId,
+          fkFuncaoProjeto: resolvedFuncaoId,
         },
       },
     });
@@ -79,16 +92,16 @@ export class AddProjectMemberService {
     if (existingRelation) {
       throw new AppError(
         "O aluno já está cadastrado neste projeto com esta mesma função.",
-        409, // 409 Conflict
+        409,
       );
     }
 
-    // 3. Inserção na tabela pivô projeto_usuario
+    // 4. Inserção na tabela pivô projeto_usuario
     const newMember = await prisma.projetoUsuario.create({
       data: {
-        fkProjeto: projectId,
-        fkUsuario: targetUserId,
-        fkFuncaoProjeto: funcaoId,
+        fkProjeto: parsedProjectId,
+        fkUsuario: parsedTargetUserId,
+        fkFuncaoProjeto: resolvedFuncaoId,
       },
       select: {
         fkProjeto: true,
